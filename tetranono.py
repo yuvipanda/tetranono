@@ -1,11 +1,12 @@
 import asyncio
+import ipaddress
 import json
 import sys
 
 from kubernetes.aio import client, config
 from kubernetes.aio.client.api.core_v1_api import CoreV1Api
 from kubernetes.aio.client.api_client import ApiClient
-from traitlets import Unicode
+from traitlets import List, Unicode
 from traitlets.config import Application, LoggingConfigurable
 from traitlets.config.application import ArgvType
 
@@ -33,14 +34,28 @@ class ExecWhacker(Processor):
 
 
 class TCPFlowKiller(Processor):
-    def __init__(self):
-        self.pod_unique_connects: dict[tuple[str, str], set[str]] = {}
+    banned_network_cidrs = List(
+        Unicode(),
+        help="""
+        List of CIDRs where any outgoing connections to them immediately results in a pod kill
+        """,
+        config=True,
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.pod_unique_connects: dict[
+            tuple[str, str], set[ipaddress.IPv4Address | ipaddress.IPv6Address]
+        ] = {}
+        self.banned_network_cidrs_processed = [
+            ipaddress.ip_network(n) for n in self.banned_network_cidrs
+        ]
 
     def can_process(self, event: dict) -> bool:
         return (
             "process_kprobe" in event
             and event["process_kprobe"]["policy_name"]
-            != "capture-outgoing-network-connections"
+            == "capture-outgoing-network-connections"
         )
 
     def match(self, event: dict) -> bool:
@@ -48,9 +63,17 @@ class TCPFlowKiller(Processor):
             event["process_kprobe"]["process"]["pod"]["namespace"],
             event["process_kprobe"]["process"]["pod"]["name"],
         )
-        daddr = event["process_kprobe"]["args"][0]["sock_arg"]["daddr"]
+        daddr = ipaddress.ip_address(
+            event["process_kprobe"]["args"][0]["sock_arg"]["daddr"]
+        )
 
-        self.pod_unique_connects.setdefault(key, set[str]()).add(daddr)
+        print(daddr)
+        # Kill if the destination IP is part of our kill list
+        if any(daddr in network for network in self.banned_network_cidrs_processed):
+            return True
+        self.pod_unique_connects.setdefault(
+            key, set[ipaddress.IPv4Address | ipaddress.IPv6Address]()
+        ).add(daddr)
 
         return len(self.pod_unique_connects[key]) > 2
 
@@ -59,6 +82,13 @@ class TCPFlowKiller(Processor):
 
 
 class TetraNoNo(Application):
+    config_file = Unicode(
+        "tetragon_config.py",
+        help="""
+        Traitlets config file to load
+        """,
+        config=True,
+    )
     tetragon_namespace = Unicode(
         "",
         help="""
@@ -74,7 +104,8 @@ class TetraNoNo(Application):
     def initialize(self, argv: ArgvType = None) -> None:
         super().initialize(argv)
         self.parse_command_line(argv)
-        self.processors = [ExecWhacker(), TCPFlowKiller()]
+        self.load_config_file(self.config_file)
+        self.processors = [ExecWhacker(parent=self), TCPFlowKiller(parent=self)]
 
     async def start(self, *args, **kwargs):
         await config.load_kube_config()
@@ -100,7 +131,6 @@ class TetraNoNo(Application):
             )
             while True:
                 line = await raw_resp.content.readline()
-                print(line)
 
                 event: dict = json.loads(line)
                 for processor in self.processors:
