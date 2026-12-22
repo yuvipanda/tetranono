@@ -1,0 +1,24 @@
+# PEP 621 build info
+[build-system]
+requires = ["setuptools>=77", "setuptools-scm"]
+
+[project]
+name = "tetranono"
+version = "0.1"
+authors = [
+  { name = "Yuvi Panda", email = "yuvipanda@gmail.com" },
+]
+license = "BSD-3-Clause"
+
+# linters and autoformatters
+[tool.autoflake]
+ignore-init-module-imports = true
+remove-all-unused-imports = true
+remove-duplicate-keys = true
+remove-unused-variables = false
+
+[tool.black]
+skip-string-normalization = true
+
+[tool.isort]
+profile = "black"
